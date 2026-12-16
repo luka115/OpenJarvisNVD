@@ -7,6 +7,7 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import httpx
 
 from openjarvis.engine.openai_compat_engines import LlamaCppEngine
 from openjarvis.monitor_runtime import Session, Settings
+from openjarvis.resource_guard import sample
 
 
 class Standalone(Session):
@@ -28,6 +30,7 @@ class Standalone(Session):
         settings=Settings(),
         reasoning_budget=None,
         diagnostic=True,
+        stop=None,
     ):
         super().__init__(model, settings=settings)
         self.binary = Path(binary).resolve(strict=True)
@@ -36,6 +39,7 @@ class Standalone(Session):
         self.layers = layers
         self.budget = reasoning_budget
         self.diagnostic = diagnostic
+        self.start_stop = stop
         self.process = None
         self.quant = None
         self.engine = None
@@ -60,6 +64,10 @@ class Standalone(Session):
         )
         try:
             start = time.monotonic()
+            if self.model == "bolt-e4b":
+                asyncio.run(self.pace())
+            if self.model.startswith("bolt-"):
+                print("Starting guarded Vulkan server…", file=sys.stderr, flush=True)
             asyncio.run(self.guard.run(lambda: self._start(port), cold=True))
             (self.folder / "startup.json").write_text(
                 json.dumps(
@@ -93,7 +101,47 @@ class Standalone(Session):
             resp.read()
             self.timing = resp.json().get("timings", {})
 
+    def check_start(self):
+        if self.start_stop is not None and self.start_stop.is_set():
+            raise InterruptedError("Startup cancelled")
+
+    async def pace(self):
+        # Phase 4.1 measured ranges for this specific Q4_K_M layout.
+        size = self.checkpoint.stat().st_size
+        if size != 6180446624:
+            raise ValueError("Unexpected E4B checkpoint size")
+        print("Pacing E4B reads before lazy load…", file=sys.stderr, flush=True)
+        progress = 0
+        async with asyncio.timeout(150):
+            with self.checkpoint.open("rb") as src:
+                for lo, hi in [(0, 72 * 1024**2), (3065000000, size)]:
+                    src.seek(lo)
+                    while src.tell() < hi:
+                        self.check_start()
+                        s = sample()
+                        if self.guard.check(s, cold=True) or (s["full"] or 0) >= 2:
+                            await asyncio.sleep(0.5)
+                            continue
+                        if not src.read(min(8 * 1024**2, hi - src.tell())):
+                            raise OSError("Short E4B read")
+                        if lo and (src.tell() - lo) * 4 // (hi - lo) > progress:
+                            progress += 1
+                            print(
+                                f"E4B paced reads {25 * progress}%",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        await asyncio.sleep(0.125)
+                # Do not stack startup on residual pressure from checkpoint reads.
+                while True:
+                    self.check_start()
+                    s = sample()
+                    if not self.guard.check(s, cold=True) and (s["full"] or 0) < 1:
+                        break
+                    await asyncio.sleep(0.5)
+
     async def _start(self, port):
+        self.check_start()
         cmd = [
             str(self.binary),
             "-m",
@@ -122,10 +170,16 @@ class Standalone(Session):
                 else []
             ),
             *(["--no-repack", "--no-warmup"] if self.settings.think else []),
-            "--override-tensor",
-            "^per_layer_token_embd.weight=Vulkan0",
-            "--load-mode",
-            "none",
+            *(
+                ["--lazy-mode", "on", "--load-mode", "mmap"]
+                if self.model == "bolt-e4b"
+                else [
+                    "--override-tensor",
+                    "^per_layer_token_embd.weight=Vulkan0",
+                    "--load-mode",
+                    "none",
+                ]
+            ),
             "--no-host",
             "-b",
             "64" if self.settings.think else "256",
@@ -151,6 +205,7 @@ class Standalone(Session):
         )
         async with asyncio.timeout(150), httpx.AsyncClient(trust_env=False) as client:
             while self.process.poll() is None:
+                self.check_start()
                 try:
                     if (await client.get(self.url + "/health")).status_code == 200:
                         return
@@ -176,6 +231,9 @@ class Standalone(Session):
         self.client.close()
 
     def generate(self, messages, **kwargs):
+        if self.process and isinstance(self.process.poll(), int):
+            raise RuntimeError("Server stopped. Relaunch Jarvis to resume.")
+
         async def invoke():
             self.timing = {}
             try:

@@ -1,5 +1,6 @@
 """Independent single-call monitor matrix, with desktop effects disabled."""
 
+import argparse
 import json
 import time
 from pathlib import Path
@@ -63,6 +64,8 @@ def matrix(engine):
 
 
 if __name__ == "__main__":
-    with session(diagnostic=True) as engine:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", choices=("4b", "e2b", "e4b"), default="4b")
+    with session(model=parser.parse_args().model, diagnostic=True) as engine:
         print(engine.folder, flush=True)
         matrix(engine)

@@ -14,7 +14,7 @@ from PyQt5 import QtCore as C
 from PyQt5 import QtWidgets as W
 
 from openjarvis.host_metrics import collect
-from openjarvis.resource_guard import sample
+from openjarvis.resource_guard import Pressure, sample
 
 plugins = Path("/usr/lib") / sysconfig.get_config_var("MULTIARCH") / "qt5/plugins"
 if plugins.is_dir():
@@ -124,13 +124,13 @@ class Window(W.QWidget):
         layout.addLayout(body, 1)
         self.state = label("Model offline", "status")
         self.model = W.QComboBox()
-        self.model.addItems(["4b", "9b"])
+        self.model.addItems(nvd.MODELS)
         self.power = button("Load model", self.toggle)
         row(
             body,
             self.state,
             None,
-            label("LOCAL  /  QWEN", "small"),
+            label("LOCAL  /  VULKAN", "small"),
             self.model,
             self.power,
         )
@@ -230,8 +230,7 @@ class Window(W.QWidget):
         if self.engine:
             self.unload()
             return
-        bg = self.model.currentText() == "9b"
-        self.server = nvd.session(bg)
+        self.server = nvd.session(model=self.model.currentText(), stop=self.stop)
 
         def ready(engine):
             self.engine = self.queue.engine = engine
@@ -239,7 +238,13 @@ class Window(W.QWidget):
             if self.stop.is_set():
                 self.unload()
 
-        self.submit(self.server.__enter__, ready, "Loading model…")
+        self.submit(
+            self.server.__enter__,
+            ready,
+            "Pacing E4B, then loading…"
+            if self.model.currentText() == "e4b"
+            else "Loading model…",
+        )
 
     def unload(self):
         if self.engine:
@@ -286,7 +291,10 @@ class Window(W.QWidget):
                 self.done(future.result())
             except Exception as exc:
                 self.unload()
-                self.state.setText("Stopped • " + type(exc).__name__)
+                self.state.setText(
+                    "Stopped • "
+                    + (str(exc) if isinstance(exc, Pressure) else type(exc).__name__)
+                )
         if (
             self.engine
             and not self.pending
@@ -305,6 +313,7 @@ class Window(W.QWidget):
         self.period.addItems(["Manual", "5 s", "15 s", "60 s"])
         self.period.currentIndexChanged.connect(self.schedule)
         self.stamp = label("", "small")
+        self.stamp.setWordWrap(False)
         row(col, self.stamp, None, self.period, button("Refresh", self.snapshot, True))
         self.cards = [label("", "card") for _ in range(6)]
         for i in [0, 3]:

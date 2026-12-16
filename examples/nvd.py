@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 from examples import nvd_memory, nvd_tasks
 from examples.nvd_actions import chat, command, safe_display
 from examples.nvd_context import Conversation
@@ -16,17 +17,35 @@ from examples.phase4_llama import Standalone
 
 from openjarvis.monitor_runtime import Settings
 
+MODELS = ("4b", "9b", "e2b", "e4b")
+
 
 @contextmanager
-def session(background=False, *, settings=None, budget=None, diagnostic=False):
+def session(
+    background=False,
+    *,
+    model=None,
+    settings=None,
+    budget=None,
+    diagnostic=False,
+    stop=None,
+):
     home = Path(os.environ["OPENJARVIS_HOME"]).resolve()
     if home.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError("Use the private development home outside the repository.")
     root = home / "phase4"
-    size = 9 if background else 4
-    model = f"qwen3.5:{size}b"
+    choice = model or ("9b" if background else "4b")
+    if choice not in MODELS or (background and choice != "9b"):
+        raise ValueError("Invalid model selection")
+    bolt = choice.startswith("e")
+    background = choice == "9b"
+    model = "bolt-" + choice if bolt else "qwen3.5:" + choice
     binary = root / "engine/llama-b13360/llama-server"
-    weights = root / f"q{size}-llama.gguf"
+    weights = root / (
+        f"Nemotron-3.5-Bolt-{choice.upper()}-Q4_K_M.gguf"
+        if bolt
+        else f"q{choice[0]}-llama.gguf"
+    )
     for path in (binary, weights):
         if not path.is_file():
             raise FileNotFoundError(f"Missing local file {path}")
@@ -39,21 +58,27 @@ def session(background=False, *, settings=None, budget=None, diagnostic=False):
         folder.mkdir(mode=0o700, parents=True)
         if settings is None:
             settings = (
-                Settings(context=8192, think=True, max_tokens=6144, timeout=1800)
-                if background
+                Settings(
+                    context=4096 if choice == "e4b" else 8192,
+                    think=True,
+                    max_tokens=2048 if choice == "e4b" else 6144,
+                    timeout=1800,
+                )
+                if background or bolt
                 else Settings()
             )
-        if settings.think and budget is None:
+        if settings.think and budget is None and not bolt:
             budget = 3072
         with Standalone(
             model,
             binary,
             weights,
             folder,
-            99,
+            41 if choice == "e4b" else 99,
             settings=settings,
             reasoning_budget=budget,
             diagnostic=diagnostic,
+            stop=stop,
         ) as engine:
             yield engine
 
@@ -157,10 +182,12 @@ def main():
     )
     modes.add_argument("--desktop", action="store_true", help="Optional Qt window")
     parser.add_argument(
-        "--recall", action="store_true", help="Opt in to 4B saved context"
+        "--recall", action="store_true", help="Opt in to chat saved context"
     )
     parser.add_argument("--history", type=int, choices=range(9), default=3)
+    modes.add_argument("--model", choices=MODELS)
     args = parser.parse_args()
+    args.background = args.background or args.model == "9b"
     if args.desktop:
         from examples.nvd_desktop import main as desktop
 
@@ -174,10 +201,10 @@ def main():
             return 0
         print(
             "Starting local",
-            "9B background" if args.background else "4B chat",
+            "9B background" if args.background else (args.model or "4b") + " chat",
             flush=True,
         )
-        with session(args.background) as engine:
+        with session(args.background, model=args.model) as engine:
             interact(
                 engine,
                 args.background,
@@ -185,7 +212,7 @@ def main():
             )
     except KeyboardInterrupt:
         return 130
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
         print(f"Stopped ({type(exc).__name__}): {exc}", file=sys.stderr)
         return 1
     finally:
