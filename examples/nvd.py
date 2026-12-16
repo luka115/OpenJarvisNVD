@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 from examples import nvd_memory, nvd_tasks
-from examples.nvd_actions import chat, command, safe_display
+from examples.nvd_actions import capabilities, chat, command, safe_display
 from examples.nvd_context import Conversation
 from examples.phase4_llama import Standalone
 
@@ -90,7 +90,7 @@ def answer(engine, text, background, conversation=None):
     return chat(engine, text, conversation)
 
 
-def generate_text(engine, text):
+def generate_text(engine, text, *, desktop=False):
     from openjarvis.core.types import Message, Role
 
     result = engine.generate(
@@ -98,7 +98,9 @@ def generate_text(engine, text):
             Message(
                 role=Role.SYSTEM,
                 content=(
-                    "You are Jarvis. No tools or live measurements are available. "
+                    capabilities(engine.model, desktop)
+                    + "You are Jarvis. This turn has no prior chat messages. "
+                    "No tools or live measurements are available. "
                     "Never claim to read or change the computer."
                 ),
             ),

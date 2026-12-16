@@ -36,13 +36,15 @@ class Job:
     step: str = "queued"
     count: int = 0
     calls: int = 0
+    model: str = ""
     result: str = ""
     error: str = ""
     review_until: float = 0
     cancel: threading.Event = field(default_factory=threading.Event)
 
     def status(self):
-        return f"{self.id} {self.kind} {self.state} {self.step} {self.error}".strip()
+        status = f"{self.id} {self.kind} {self.state} {self.step} {self.error}".strip()
+        return status + (f" • {self.model}" if self.model else "")
 
 
 def health():
@@ -215,6 +217,7 @@ class Queue:
                         )
                     elif job.kind == "code":
                         instruction += " Suggest a specific patch and boundary tests."
+                    job.model = engine.model
                     reply = engine.generate(
                         [
                             Message(role=Role.SYSTEM, content=instruction),

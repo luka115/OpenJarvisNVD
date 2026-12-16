@@ -1,6 +1,7 @@
 """Single-call, local-only desktop tools. User consent stays outside the LLM."""
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -13,6 +14,7 @@ from pathlib import Path
 from examples.monitor_chat import ChatMonitor
 
 from openjarvis.core.types import ToolResult
+from openjarvis.host_metrics import ACTIONS
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 APPS = {
@@ -186,16 +188,78 @@ def command(line):
     return "Unknown command. See /help."
 
 
+MODEL_LABEL = "Model only (no verified readings or actions): "
+TABS = ("Chat", "System monitor", "Memory", "Tasks", "Settings")
+
+
+def capabilities(model, desktop):
+    names = {
+        "bolt-e4b": "NVIDIA Nemotron 3.5 Bolt E4B",
+        "bolt-e2b": "NVIDIA Nemotron 3.5 Bolt E2B",
+        "qwen3.5:4b": "Qwen3.5 4B",
+        "qwen3.5:9b": "Qwen3.5 9B",
+    }
+    info = f"Loaded language model: {names.get(model, model)} (ID {model}). "
+    if desktop:
+        return (
+            info
+            + "Desktop tabs: "
+            + ", ".join(TABS)
+            + (
+                ". Memory tab: save, search, inspect, edit or forget. "
+                "Changes need user review. Tasks runs manual jobs. Settings controls "
+                "style, history and recall. Chat cannot save records "
+                "or perform desktop actions. Switching keeps the chat. "
+            )
+        )
+    return info + "Explicit /memory commands manage saved records. /tasks lists jobs. "
+
+
 PROMPT = (
     "You are Jarvis. Ask for clarification if a request lacks a clear subject. "
-    "For an allowed desktop action call desktop once with only relevant fields. "
-    "Files and notes can ONLY go in JarvisWorkspace. Decline other destinations. "
-    "Use system_monitor for computer facts. Use system for processor identity "
-    "or OS, cpu for load and frequency, processes for top consumers, gpu for "
-    "graphics and VRAM, memory for RAM or swap, overview for multiple metrics. "
     "Answer ordinary conversation directly. Never claim an action succeeded or "
     "invent measurements. Decline unsupported actions. Never authorize changes."
 )
+
+MONITOR_HINT = (
+    " For combined measurements use one overview call. "
+    "Use system_monitor for computer facts. Use system for processor identity "
+    "or OS, cpu for load and frequency, processes for top consumers, gpu for "
+    "graphics and VRAM, memory for RAM or swap, overview for multiple metrics. "
+    "The memory action reads physical RAM only."
+)
+
+
+def rejected(calls):
+    # Preserve the schema failure without recording notes, paths or free text.
+    details = []
+    for call in calls[:8] if isinstance(calls, list) else []:
+        if not isinstance(call, dict):
+            details.append("malformed")
+            continue
+        name = call.get("name")
+        args = call.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (ValueError, RecursionError):
+                args = None
+        item = {"tool": name if name in ("desktop", "system_monitor") else "unknown"}
+        if isinstance(args, dict):
+            item["keys"] = [
+                k if k in ("action", "text", "name") else "unknown"
+                for k in list(args)[:10]
+            ]
+            action = args.get("action")
+            item["action"] = (
+                action
+                if action in (*ACTIONS, "open", "file", "note", "time", "date")
+                else "invalid"
+            )
+        else:
+            item["arguments"] = "malformed"
+        details.append(item)
+    logging.getLogger(__name__).warning("Rejected tool arguments: %s", details)
 
 
 def parse_call(call, tools):
@@ -207,7 +271,97 @@ def parse_call(call, tools):
         raise ValueError
     if not set(args) <= set(tool.spec.parameters["properties"]):
         raise ValueError
+    if isinstance(tool, ChatMonitor) and args.get("action") not in ACTIONS:
+        raise ValueError
     return tool, args
+
+
+def measurement_request(text, device):
+    """Resolve linked readings without trusting generated values or tool names."""
+    q = text.casefold()
+    if (
+        re.search(r"\bcpu\b", q)
+        and re.search(r"\bgpu\b", q)
+        and re.search(r"\btemp(?:s|eratures?)?\b", q)
+        and re.search(r"\bram\b", q)
+        and re.search(r"\bvram\b", q)
+    ):
+        return "overview"
+    if not device:
+        return None
+    words = set(re.findall(r"\w+", q))
+    named = {
+        name
+        for name, aliases in {
+            "cpu": {"cpu", "processor"},
+            "gpu": {"gpu", "vram", "graphics"},
+            "memory": {"ram", "swap"},
+            "disk": {"disk", "storage"},
+        }.items()
+        if words & aliases
+    }
+    if len(named) > 1 or words & {
+        "remember",
+        "recall",
+        "explain",
+        "save",
+        "write",
+        "open",
+    }:
+        return None
+    target = next(iter(named), device)
+    if words & {"temperature", "temp", "hot", "warm", "degrees"}:
+        return {"gpu": "gpu", "cpu": "temperatures"}.get(target)
+    if (
+        words
+        & {
+            "usage",
+            "used",
+            "using",
+            "free",
+            "available",
+            "left",
+            "busy",
+            "load",
+            "capacity",
+            "utilization",
+            "vram",
+            "ram",
+        }
+        or re.search(
+            r"\b(in use|how much memory|its memory|how much of (it|that))\b", q
+        )
+        or re.fullmatch(r"(?:and |what about )?(now|again)\??", q)
+    ):
+        return target
+    return None
+
+
+def comparison(data):
+    temps = data.get("temperatures") or {}
+    ram = (data.get("memory") or {}).get("ram") or {}
+
+    def unit(x, suffix):
+        return "unavailable" if x is None else f"{x:g}{suffix}"
+
+    rows = ["CPU temperature: " + unit(temps.get("cpu_c"), "°C")]
+    cards = data.get("gpu") or []
+    percentages = {"RAM": ram.get("used_percent")}
+    rows.append("RAM: " + unit(percentages["RAM"], "% used"))
+    for card in cards or [{}]:
+        tag = " " + card["card"] if len(cards) > 1 else ""
+        rows.append(
+            "GPU" + tag + " temperature: " + unit(card.get("temperature_c"), "°C")
+        )
+        total, used = card.get("vram_total_bytes"), card.get("vram_used_bytes")
+        pct = 100 * used / total if total and used is not None else None
+        percentages["VRAM" + tag] = pct
+        rows.append("VRAM" + tag + ": " + unit(pct, "% used"))
+    closest = "unavailable"
+    if None not in percentages.values():
+        peak = max(percentages.values())
+        closest = " and ".join(k for k, v in percentages.items() if v == peak)
+    return "\n".join(rows + ["Closest to capacity: " + closest])
 
 
 def chat(engine, text, conversation=None, allow_changes=True):
@@ -215,21 +369,38 @@ def chat(engine, text, conversation=None, allow_changes=True):
         from examples.nvd_context import Conversation
 
         conversation = Conversation(identity={})
-    messages, recalled = conversation.messages(PROMPT, text)
+    about_chat = bool(
+        re.search(
+            r"\b(recall|remember|code ?word|chat history|conversation|"
+            r"previous messages?|earlier messages?|did i (tell|say|ask)|"
+            r"(persistent|saved|long.term|short.term) memor(?:y|ies)|memory tab)\b",
+            text,
+            re.I,
+        )
+    )
+    prompt = capabilities(engine.model, not allow_changes) + PROMPT
+    if about_chat:
+        prompt += " Answer from the conversation or app description. Do not query RAM."
+    elif allow_changes:
+        prompt += (
+            " Use desktop once for allowed actions. Files and notes can ONLY "
+            "go in JarvisWorkspace. Decline other destinations."
+        )
+    messages, recalled = conversation.messages(prompt, text)
     conversation.verified = False
-    result = dispatch(engine, messages, recalled, allow_changes, conversation)
-    # Do not carry retrieved instructions into later tool-enabled turns.
-    if not recalled:
-        conversation.remember(text, result)
-    return result
-
-
-def dispatch(engine, messages, recalled, allow_changes, conversation):
     tools = {t.tool_id: t for t in (ChatMonitor(), Desktop())}
-    if recalled:
+    if recalled or about_chat:
         tools = {}
+    else:
+        messages[0].content += MONITOR_HINT
     if not allow_changes:
         tools.pop("desktop", None)
+    messages[0].content += (
+        " Available chat tools: " + (", ".join(tools) or "none") + "."
+    )
+    request = None if about_chat else measurement_request(text, conversation.device)
+    if request and recalled:
+        return "No verified readings. Tools disabled during saved recall."
     reply = engine.generate(
         messages,
         model=engine.model,
@@ -239,29 +410,69 @@ def dispatch(engine, messages, recalled, allow_changes, conversation):
             {"tools": [t.to_openai_function() for t in tools.values()]} if tools else {}
         ),
     )
+    result, device, model_only = dispatch(
+        reply, tools, request, text, conversation.device
+    )
+    conversation.verified = device is not None
+    if not recalled:
+        conversation.remember(text, result, device if device != "overview" else None)
+    if model_only and allow_changes:
+        return MODEL_LABEL + result
+    return result
+
+
+def dispatch(reply, tools, request, text, previous):
     if reply.get("finish_reason") not in ("tool_calls", "stop"):
-        return "Incomplete response. No action taken."
+        return "Incomplete response. No action taken.", None, False
     calls = reply.get("tool_calls") or []
-    if not calls:
-        return "Model only (no verified readings or actions): " + reply["content"]
+    if not calls and not request:
+        body = (reply.get("content") or "").strip()
+        while body.startswith(MODEL_LABEL):
+            body = body[len(MODEL_LABEL) :].lstrip()
+        return body, None, True
     try:
-        if not isinstance(calls, list) or len(calls) > 2:
+        if not isinstance(calls, list) or len(calls) > 8:
             raise ValueError
         parsed = [parse_call(c, tools) for c in calls]
-        if len(parsed) > 1 and (
-            not all(isinstance(t, ChatMonitor) for t, _ in parsed)
-            or parsed[0][1] == parsed[1][1]
+        if request:
+            if any(not isinstance(t, ChatMonitor) for t, _ in parsed):
+                raise ValueError
+            if len(parsed) > 2 or any(
+                args != {"action": request} for _, args in parsed
+            ):
+                rejected(calls)
+            parsed = [(tools["system_monitor"], {"action": request})]
+        if len(parsed) > 2 or (
+            len(parsed) > 1
+            and (
+                not all(isinstance(t, ChatMonitor) for t, _ in parsed)
+                or parsed[0][1] == parsed[1][1]
+            )
         ):
             raise ValueError
     except (ValueError, TypeError, KeyError, RecursionError):
-        return "Invalid tool request. No action taken."
+        rejected(calls)
+        return "Invalid tool request. No action taken.", None, False
     rows = []
     for tool, args in parsed:
         result = tool.execute(**args)
         if not isinstance(tool, ChatMonitor):
-            return result.content
+            return result.content, None, False
         if not result.success:
-            return "No verified readings."
+            return "No verified readings.", None, False
+        if request == "overview":
+            return comparison(result.metadata["measurements"]), "overview", False
         rows.extend(json.loads(result.content))
-    conversation.verified = True
-    return "\n".join(dict.fromkeys(rows))
+    device = parsed[0][1]["action"] if len(parsed) == 1 else "overview"
+    if request == "temperatures":
+        device = "cpu"
+    elif device in ("temperatures", "system", "overview"):
+        gpu = bool(re.search(r"\b(gpu|graphics|vram)\b", text, re.I))
+        cpu = bool(re.search(r"\b(cpu|processor)\b", text, re.I))
+        if gpu != cpu:
+            device = "gpu" if gpu else "cpu"
+        elif not gpu and device == "temperatures" and previous in ("cpu", "gpu"):
+            device = previous
+        else:
+            device = "overview"
+    return "\n".join(dict.fromkeys(rows)), device, False

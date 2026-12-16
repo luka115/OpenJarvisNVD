@@ -1,5 +1,6 @@
 """Opt-in Qt client. No listener, browser bridge, or automatic inference."""
 
+import re
 import sys
 import sysconfig
 import threading
@@ -11,6 +12,7 @@ from examples import nvd, nvd_context, nvd_memory, nvd_tasks
 from examples.monitor_chat import measurements
 from examples.nvd_actions import chat
 from PyQt5 import QtCore as C
+from PyQt5 import QtGui as G
 from PyQt5 import QtWidgets as W
 
 from openjarvis.host_metrics import collect
@@ -74,6 +76,22 @@ def row(layout, *widgets):
         else:
             h.addWidget(w)
     layout.addLayout(h)
+
+
+def append_reply(box, text):
+    """Format fenced code without parsing HTML or fetching linked content."""
+    cursor = box.textCursor()
+    cursor.movePosition(G.QTextCursor.End)
+    code = G.QTextCharFormat()
+    code.setFont(G.QFontDatabase.systemFont(G.QFontDatabase.FixedFont))
+    code.setBackground(G.QColor("#213443"))
+    code.setForeground(G.QColor("#9ce5ed"))
+    plain = G.QTextCharFormat()
+    for i, part in enumerate(re.split(r"(?ms)^```[^\n]*\n(.*?)^```[ \t]*$", text)):
+        cursor.insertText(part, code if i % 2 else plain)
+    cursor.insertText("\n", plain)
+    box.setTextCursor(cursor)
+    box.ensureCursorVisible()
 
 
 def output():
@@ -181,12 +199,10 @@ class Window(W.QWidget):
             )
 
     def chat_page(self, col):
-        col.addWidget(
-            label(
-                "Load a model to chat. Desktop actions stay in the CLI.",
-                "small",
-            )
+        self.hint = label(
+            "Load a model to chat. Desktop actions stay in the CLI.", "small"
         )
+        col.addWidget(self.hint)
         self.chatlog = output()
         self.chatlog.setPlaceholderText(
             "Ask about this workstation or start a conversation."
@@ -216,6 +232,7 @@ class Window(W.QWidget):
     def controls(self):
         idle = not self.pending and not self.queue.busy
         self.model.setEnabled(idle and self.engine is None)
+        self.hint.setVisible(self.engine is None)
         self.power.setEnabled(idle)
         self.power.setText("Unload" if self.engine else "Load model")
         self.clear.setEnabled(idle)
@@ -270,7 +287,7 @@ class Window(W.QWidget):
             self.engine.check_job = check
             try:
                 if bg:
-                    return nvd.generate_text(self.engine, text), False
+                    return nvd.generate_text(self.engine, text, desktop=True), False
                 result = chat(self.engine, text, self.context, allow_changes=False)
                 return result, self.context.verified
             finally:
@@ -279,7 +296,8 @@ class Window(W.QWidget):
         def done(result):
             text, verified = result
             tag = "VERIFIED MONITOR" if verified else "MODEL"
-            self.chatlog.appendPlainText("JARVIS   /   " + tag + "\n" + text + "\n")
+            self.chatlog.appendPlainText("JARVIS   /   " + tag + "\n")
+            append_reply(self.chatlog, text)
             self.state.setText("Ready")
 
         self.submit(run, done, "Generating…")
