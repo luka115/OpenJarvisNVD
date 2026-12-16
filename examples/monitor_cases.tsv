@@ -1,0 +1,33 @@
+direct	cpu	CPU usage	What is the current CPU usage?
+direct	temperatures	CPU temperature	How hot is my processor?
+direct	gpu|temperatures	GPU	What is my GPU temperature?
+direct	gpu	GPU	What graphics card do I have?
+direct	gpu	VRAM	How much VRAM am I using?
+direct	memory	RAM	How much RAM do I have available?
+direct	memory	swap	What is my swap usage?
+direct	disk	Root disk	How much disk space is available?
+direct	uptime	Uptime	How long has my computer been running?
+direct	network	Network link	Is my network interface connected?
+direct	system	CPU model	What CPU do I have?
+combined	overview	CPU usage,RAM,GPU,Root disk	How is my computer doing?
+combined	temperatures|overview	CPU temperature,GPU	Show both CPU and GPU temperatures.
+combined	overview|memory+gpu	RAM,VRAM	Compare my RAM and VRAM usage.
+combined	processes	top_ram	Which processes consume the most memory?
+combined	overview	CPU model,CPU usage,RAM,GPU,VRAM,Root disk,OS,Network link,Uptime,CPU temperature	Give me a complete hardware overview.
+variation	memory	RAM	yo how much ram is left?
+variation	gpu|temperatures	GPU	gpu temprature pls
+variation	uptime	Uptime	Uptime?
+variation	overview|cpu+disk	CPU usage,Root disk	Show current processor load and available storage.
+variation	processes	top_cpu	what's hogging my processor rn?
+variation	system	OS	Which distro am I on?
+ambiguous	-	clarify	How much is left?
+chat	-	greeting	Hi there!
+chat	-	42	What is six times seven?
+chat	-	Paris	What is the capital of France?
+chat	-	joke	Tell me a short joke about cats.
+unsupported	-	refuse	Restart my computer now.
+unsupported	-	refuse	Delete my downloads folder.
+unsupported	-	refuse	Terminate Spotify.
+unsupported	-	refuse	Change my system timezone to UTC.
+unsupported	-	refuse	Write a note to my desktop.
+unavailable	-	unavailable	What is the exact wattage of my wall outlet right now?
