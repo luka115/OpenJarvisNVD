@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from examples import nvd_memory
+from examples import nvd_memory, nvd_tasks
 from examples.nvd_actions import chat, command, safe_display
 from examples.nvd_context import Conversation
 from examples.phase4_llama import Standalone
@@ -97,6 +97,14 @@ def interrupt(*_):
 
 
 def interact(engine=None, background=False, conversation=None):
+    tasks = nvd_tasks.Queue(engine)
+    try:
+        return loop(engine, background, conversation, tasks)
+    finally:
+        tasks.close()
+
+
+def loop(engine, background, conversation, tasks):
     print("Ready. /help for commands. /quit to stop.", flush=True)
     while True:
         try:
@@ -111,6 +119,14 @@ def interact(engine=None, background=False, conversation=None):
             if conversation:
                 conversation.clear()
             print("Conversation cleared.")
+            continue
+        if text.partition(" ")[0] in nvd_tasks.COMMANDS:
+            print(safe_display(tasks.command(text)), tasks.warning, flush=True)
+            continue
+        if text == "/help":
+            print(nvd_tasks.HELP, "/clear  /new")
+        if tasks.busy and not text.startswith("/"):
+            print("Task in progress. Use /tasks or /cancel ID.")
             continue
         if text.split(maxsplit=1)[0].casefold() == "/memory":
             result = nvd_memory.memory(text)

@@ -41,6 +41,7 @@ class Standalone(Session):
         self.engine = None
         self.key = secrets.token_urlsafe(32)
         self.timing = {}
+        self.check_job = None
 
     def loaded(self):
         return [] if not self.process else [{"context_length": self.settings.context}]
@@ -179,11 +180,20 @@ class Standalone(Session):
             self.timing = {}
             try:
                 async with asyncio.timeout(self.settings.timeout):
-                    return await asyncio.to_thread(
-                        self.engine.generate, messages, **kwargs
+                    if self.check_job:
+                        self.check_job()
+                    pending = asyncio.create_task(
+                        asyncio.to_thread(self.engine.generate, messages, **kwargs)
                     )
+                    while not pending.done():
+                        await asyncio.wait([pending], timeout=0.2)
+                        if self.check_job:
+                            self.check_job()
+                    return pending.result()
             except BaseException:
                 self._stop()
+                if "pending" in locals():
+                    await asyncio.gather(pending, return_exceptions=True)
                 raise
 
         start = time.monotonic()
