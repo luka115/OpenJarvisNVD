@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from examples.monitor_chat import ask, display
+from examples.nvd_actions import chat, command, safe_display
 from examples.phase4_llama import Standalone
 
 from openjarvis.monitor_runtime import Settings
@@ -60,7 +60,7 @@ def answer(engine, text, background):
     engine.reset()
     if background:
         return generate_text(engine, text)
-    return display(ask(engine, text, engine.model, engine.settings))
+    return chat(engine, text)
 
 
 def generate_text(engine, text):
@@ -94,11 +94,31 @@ def interrupt(*_):
     raise KeyboardInterrupt
 
 
+def interact(engine=None, background=False):
+    print("Ready. /quit to stop. Each request is independent.", flush=True)
+    while True:
+        try:
+            text = input("> ").strip()
+        except EOFError:
+            break
+        if text == "/quit":
+            break
+        if not text:
+            continue
+        if not background and (engine is None or text.startswith("/")):
+            result = command(text)
+        else:
+            result = answer(engine, text, background)
+        print(safe_display(result), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Start private local Jarvis. Each prompt is independent."
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--local", action="store_true", help="Commands only. No model.")
+    modes.add_argument(
         "--background",
         action="store_true",
         help="Use 9B with thinking and no tools instead of 4B chat.",
@@ -108,22 +128,16 @@ def main():
         sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)
     }
     try:
+        if args.local:
+            interact()
+            return 0
         print(
             "Starting local",
             "9B background" if args.background else "4B chat",
             flush=True,
         )
         with session(args.background) as engine:
-            print("Ready. /quit to stop. Each request is independent.", flush=True)
-            while True:
-                try:
-                    text = input("> ").strip()
-                except EOFError:
-                    break
-                if text == "/quit":
-                    break
-                if text:
-                    print(answer(engine, text, args.background), flush=True)
+            interact(engine, args.background)
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, ValueError) as exc:
