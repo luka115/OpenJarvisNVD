@@ -78,7 +78,7 @@ class Guard:
         self.limits = limits
         self.samples = []
         self.since = None
-        self.warned = False
+        self.warned = set()
 
     def check(self, s, cold=False):
         limits = self.limits
@@ -91,32 +91,54 @@ class Guard:
         ram, free, full = s["ram"], s["free_vram"], s["full"] or 0
         if ram is None:
             raise Pressure("RAM telemetry unavailable")
-        if cold and (
-            ram < limits.start_ram or (free is not None and free < limits.start_vram)
-        ):
-            raise Pressure("Insufficient cold-start headroom")
-        danger = (
-            ram < limits.stop_ram
-            or full >= limits.full_psi
-            or (free is not None and free < limits.stop_vram)
-            or (ram < limits.warn_ram and (rate or 0) >= limits.swap_mib_s)
-        )
-        if (
-            danger
-            or ram < limits.warn_ram
-            or full >= limits.full_psi / 2
-            or (rate or 0) >= limits.swap_mib_s
-            or (free is not None and free < 2 * limits.stop_vram)
-        ):
-            if not self.warned:
-                print("Warning: limited resources or memory stalls", file=sys.stderr)
-                self.warned = True
+
+        def triggers(critical):
+            reasons = {}
+            minimum = limits.stop_ram if critical else limits.warn_ram
+            if ram < minimum:
+                reasons["ram"] = f"available RAM {ram:.1f} < {minimum} MiB"
+            threshold = limits.full_psi if critical else limits.full_psi / 2
+            if full >= threshold:
+                reasons["psi"] = f"memory full PSI avg10 {full:.2f}% >= {threshold}%"
+            minimum = limits.stop_vram if critical else 2 * limits.stop_vram
+            if free is not None and free < minimum:
+                reasons["vram"] = f"GPU-wide free VRAM {free:.1f} < {minimum} MiB"
+            if (rate or 0) >= limits.swap_mib_s and (
+                not critical or ram < limits.warn_ram
+            ):
+                reasons["paging"] = (
+                    f"swap activity {rate:.1f} >= {limits.swap_mib_s} "
+                    f"MiB/s, available RAM {ram:.1f} MiB"
+                )
+                if critical:
+                    reasons["paging"] += f" < {limits.warn_ram} MiB"
+            return reasons
+
+        if cold:
+            failures = []
+            if ram < limits.start_ram:
+                failures.append(f"available RAM {ram:.1f} < {limits.start_ram} MiB")
+            if free is not None and free < limits.start_vram:
+                failures.append(
+                    f"GPU-wide free VRAM {free:.1f} < {limits.start_vram} MiB"
+                )
+            if failures:
+                raise Pressure("Cold start blocked: " + ", ".join(failures))
+        critical = triggers(True)
+        danger = bool(critical)
+        for key, reason in (triggers(False) | critical).items():
+            marker = (key, key in critical)
+            if marker not in self.warned:
+                print("Warning: " + reason, file=sys.stderr)
+                self.warned.add(marker)
         if not danger:
             self.since = None
         elif self.since is None:
             self.since = s["t"]
         elif s["t"] - self.since >= limits.sustained_s:
-            raise Pressure("Sustained memory or VRAM pressure")
+            raise Pressure(
+                f"Pressure for {limits.sustained_s}s: " + ", ".join(critical.values())
+            )
         return danger
 
     async def run(self, request, cold=False):

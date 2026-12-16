@@ -78,10 +78,13 @@ class Standalone(Session):
             self.engine._client.event_hooks["response"].append(self._timing)
             return self
         except BaseException:
-            (self.folder / "failed-start.json").write_text(
-                json.dumps(self.guard.samples)
-            )
             self.__exit__()
+            try:
+                (self.folder / "failed-start.json").write_text(
+                    json.dumps(self.guard.samples)
+                )
+            except OSError:
+                pass
             raise
 
     def _timing(self, resp):

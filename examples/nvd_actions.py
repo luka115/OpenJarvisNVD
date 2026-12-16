@@ -187,12 +187,27 @@ def command(line):
 
 
 PROMPT = (
-    "You are Jarvis. For a local time, date, allowed app, website, new note or "
-    "new text file call desktop once with only applicable fields. For current "
-    "computer facts call system_monitor once. Use overview for multiple metrics. "
+    "You are Jarvis. Ask for clarification if a request lacks a clear subject. "
+    "For an allowed desktop action call desktop once with only relevant fields. "
+    "Files and notes can ONLY go in JarvisWorkspace. Decline other destinations. "
+    "Use system_monitor for computer facts. Use system for processor identity "
+    "or OS, cpu for load and frequency, processes for top consumers, gpu for "
+    "graphics and VRAM, memory for RAM or swap, overview for multiple metrics. "
     "Answer ordinary conversation directly. Never claim an action succeeded or "
     "invent measurements. Decline unsupported actions. Never authorize changes."
 )
+
+
+def parse_call(call, tools):
+    tool = tools[call["name"]]
+    args = call["arguments"]
+    if isinstance(args, str):
+        args = json.loads(args)
+    if not isinstance(args, dict) or not all(isinstance(v, str) for v in args.values()):
+        raise ValueError
+    if not set(args) <= set(tool.spec.parameters["properties"]):
+        raise ValueError
+    return tool, args
 
 
 def chat(engine, text):
@@ -213,26 +228,22 @@ def chat(engine, text):
     if not calls:
         return "Model only (no verified readings or actions): " + reply["content"]
     try:
-        if len(calls) != 1:
+        if not isinstance(calls, list) or len(calls) > 2:
             raise ValueError
-        call = calls[0]
-        tool = tools[call["name"]]
-        args = call["arguments"]
-        if isinstance(args, str):
-            args = json.loads(args)
-        if not isinstance(args, dict) or not all(
-            isinstance(v, str) for v in args.values()
+        parsed = [parse_call(c, tools) for c in calls]
+        if len(parsed) > 1 and (
+            not all(isinstance(t, ChatMonitor) for t, _ in parsed)
+            or parsed[0][1] == parsed[1][1]
         ):
             raise ValueError
     except (ValueError, TypeError, KeyError, RecursionError):
         return "Invalid tool request. No action taken."
-    if not set(args) <= set(tool.spec.parameters["properties"]):
-        return "Invalid tool request. No action taken."
-    result = tool.execute(**args)
-    if isinstance(tool, ChatMonitor):
-        return (
-            "\n".join(json.loads(result.content))
-            if result.success
-            else "No verified readings."
-        )
-    return result.content
+    rows = []
+    for tool, args in parsed:
+        result = tool.execute(**args)
+        if not isinstance(tool, ChatMonitor):
+            return result.content
+        if not result.success:
+            return "No verified readings."
+        rows.extend(json.loads(result.content))
+    return "\n".join(dict.fromkeys(rows))
