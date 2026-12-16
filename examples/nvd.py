@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from examples import nvd_memory
 from examples.nvd_actions import chat, command, safe_display
 from examples.phase4_llama import Standalone
 
@@ -105,7 +106,13 @@ def interact(engine=None, background=False):
             break
         if not text:
             continue
-        if not background and (engine is None or text.startswith("/")):
+        if text.split(maxsplit=1)[0].casefold() == "/memory":
+            result = nvd_memory.memory(text)
+        elif text == "/help":
+            result = ("/quit" if background else command(text)) + "\n" + nvd_memory.HELP
+        elif background and text.startswith("/"):
+            result = "Unsupported command. See /help."
+        elif engine is None or text.startswith("/"):
             result = command(text)
         else:
             result = answer(engine, text, background)
