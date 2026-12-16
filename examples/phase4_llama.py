@@ -18,13 +18,24 @@ from openjarvis.monitor_runtime import Session, Settings
 
 class Standalone(Session):
     def __init__(
-        self, model, binary, checkpoint, folder, layers, *, settings=Settings()
+        self,
+        model,
+        binary,
+        checkpoint,
+        folder,
+        layers,
+        *,
+        settings=Settings(),
+        reasoning_budget=None,
+        diagnostic=True,
     ):
         super().__init__(model, settings=settings)
         self.binary = Path(binary).resolve(strict=True)
         self.checkpoint = Path(checkpoint).resolve(strict=True)
         self.folder = folder
         self.layers = layers
+        self.budget = reasoning_budget
+        self.diagnostic = diagnostic
         self.process = None
         self.quant = None
         self.engine = None
@@ -41,7 +52,11 @@ class Standalone(Session):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        self.log = (self.folder / "server.log").open("x")
+        self.log = (
+            (self.folder / "server.log").open("x")
+            if self.diagnostic
+            else open(os.devnull, "w")
+        )
         try:
             start = time.monotonic()
             asyncio.run(self.guard.run(lambda: self._start(port), cold=True))
@@ -50,7 +65,11 @@ class Standalone(Session):
                     dict(seconds=time.monotonic() - start, samples=self.guard.samples)
                 )
             )
-            log = Path(self.log.name).read_text(errors="replace")
+            log = (
+                Path(self.log.name).read_text(errors="replace")
+                if self.diagnostic
+                else ""
+            )
             match = re.search(r"file type\s*=\s*([^\n]+)", log)
             self.quant = match.group(1).strip() if match else None
             self.engine = LlamaCppEngine(
@@ -92,16 +111,22 @@ class Standalone(Session):
             "--no-mmproj",
             "--jinja",
             "--reasoning",
-            "off",
+            "on" if self.settings.think else "off",
+            *(
+                ["--reasoning-budget", str(self.budget)]
+                if self.budget is not None
+                else []
+            ),
+            *(["--no-repack", "--no-warmup"] if self.settings.think else []),
             "--override-tensor",
             "^per_layer_token_embd.weight=Vulkan0",
             "--load-mode",
             "none",
             "--no-host",
             "-b",
-            "256",
+            "64" if self.settings.think else "256",
             "-ub",
-            "128",
+            "32" if self.settings.think else "128",
             "--cache-ram",
             "0",
             "--fit",
