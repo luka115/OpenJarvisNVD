@@ -1,15 +1,18 @@
 """Local, stateless OpenJarvis chat with one read-only tool."""
 
+import argparse
 import json
-import os
 import re
 
+import httpx
+
 from openjarvis.agents.orchestrator import OrchestratorAgent
-from openjarvis.engine.ollama import OllamaEngine
+from openjarvis.monitor_runtime import Session, Settings
+from openjarvis.resource_guard import Limits, Pressure
 from openjarvis.tools.system_monitor import SystemMonitorTool
 
 MODEL = "qwen3.5:2b"
-HOST = "http://127.0.0.1:11434"
+
 PROMPT = """You are Jarvis, a local read-only assistant. For current computer facts
 always call system_monitor once before answering. Choose the narrowest action:
 system for CPU identity or OS, cpu for load and frequency, memory for RAM and
@@ -44,8 +47,8 @@ def measurements(data):
             rows.append(f"CPU usage: {v['utilization_percent']}%")
             freq = v["frequency_mhz"]
             rows.append(
-                f"CPU cores: {v['physical_cores']} physical, "
-                f"{v['logical_cores']} logical, "
+                f"CPU cores: {v['physical_cores'] or 'unavailable'} physical, "
+                f"{v['logical_cores'] or 'unavailable'} logical, "
                 + unit(round(freq) if freq else None, " MHz")
             )
         elif key == "memory":
@@ -76,6 +79,8 @@ def measurements(data):
             )
         elif key == "temperatures":
             rows.append("CPU temperature: " + unit(v["cpu_c"], "°C"))
+            if "gpu" not in data and not v["gpu_c"]:
+                rows.append("GPU temperature: unavailable")
             if "gpu" not in data:
                 for card, t in (v["gpu_c"] or {}).items():
                     rows.append(f"GPU {card}: " + unit(t, "°C"))
@@ -123,6 +128,7 @@ class ChatMonitor(SystemMonitorTool):
     def execute(self, **params):
         result = super().execute(**params)
         if result.success:
+            result.metadata["measurements"] = json.loads(result.content)
             result.content = json.dumps(
                 measurements(json.loads(result.content)),
                 ensure_ascii=False,
@@ -131,18 +137,25 @@ class ChatMonitor(SystemMonitorTool):
         return result
 
 
-def ask(engine, question):
+def ask(engine, question, model=MODEL, settings=Settings(), *, monitor=True):
     agent = OrchestratorAgent(
         engine,
-        MODEL,
-        tools=[ChatMonitor()],
-        temperature=0,
-        max_tokens=512,
-        max_turns=3,
+        model,
+        tools=[ChatMonitor()] if monitor else [],
+        temperature=settings.temperature,
+        max_tokens=settings.max_tokens,
+        max_turns=settings.turns,
         parallel_tools=False,
-        system_prompt=PROMPT,
+        system_prompt=PROMPT
+        if monitor
+        else (
+            "You are Jarvis. No tools or live measurements are available. "
+            "Never claim to read or change the computer."
+        ),
     )
     result = agent.run(question)
+    result.metadata["raw"] = result.content
+    result.metadata["verified"] = False
     if result.tool_results:
         rows = []
         for call in result.tool_results:
@@ -156,6 +169,7 @@ def ask(engine, question):
             if line.strip()
         ]
         if selected and all(line in rows for line in selected):
+            result.metadata["verified"] = all(t.success for t in result.tool_results)
             result.content = "\n".join(selected)
         else:
             result.metadata["source_fallback"] = True
@@ -167,21 +181,45 @@ def ask(engine, question):
     return result
 
 
+def display(result):
+    if not result.tool_results:
+        return "Model reply (no verified readings): " + result.content
+    if any(not t.success for t in result.tool_results):
+        return "Some measurements unavailable. " + result.content
+    return result.content
+
+
 def main():
-    os.environ["JARVIS_NUM_CTX"] = "4096"
-    engine = OllamaEngine(HOST, timeout=120)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--limits", type=json.loads, default={})
+    args = parser.parse_args()
     try:
-        print("Jarvis | read-only monitor | independent questions | /quit to exit")
-        while True:
-            question = input("> ").strip()
-            if question == "/quit":
-                break
-            if question:
-                print(ask(engine, question).content)
+        with Session(args.model, limits=Limits(**args.limits)) as session:
+            print("Jarvis | independent questions | /chat TEXT without tools | /quit")
+            while True:
+                question = input("> ").strip()
+                if question == "/quit":
+                    break
+                if question:
+                    session.reset()
+                    plain = question.startswith("/chat ")
+                    print(
+                        display(
+                            ask(
+                                session,
+                                question.removeprefix("/chat "),
+                                args.model,
+                                monitor=not plain,
+                            )
+                        )
+                    )
     except (EOFError, KeyboardInterrupt):
         pass
-    finally:
-        engine.close()
+    except httpx.HTTPError as exc:
+        print("Ollama request failed:", type(exc).__name__)
+    except (Pressure, TimeoutError, RuntimeError, ValueError) as exc:
+        print("Session stopped:", exc)
 
 
 if __name__ == "__main__":
