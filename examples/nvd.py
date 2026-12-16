@@ -11,6 +11,7 @@ from pathlib import Path
 
 from examples import nvd_memory
 from examples.nvd_actions import chat, command, safe_display
+from examples.nvd_context import Conversation
 from examples.phase4_llama import Standalone
 
 from openjarvis.monitor_runtime import Settings
@@ -57,11 +58,11 @@ def session(background=False, *, settings=None, budget=None, diagnostic=False):
             yield engine
 
 
-def answer(engine, text, background):
+def answer(engine, text, background, conversation=None):
     engine.reset()
     if background:
         return generate_text(engine, text)
-    return chat(engine, text)
+    return chat(engine, text, conversation)
 
 
 def generate_text(engine, text):
@@ -95,8 +96,8 @@ def interrupt(*_):
     raise KeyboardInterrupt
 
 
-def interact(engine=None, background=False):
-    print("Ready. /quit to stop. Each request is independent.", flush=True)
+def interact(engine=None, background=False, conversation=None):
+    print("Ready. /help for commands. /quit to stop.", flush=True)
     while True:
         try:
             text = input("> ").strip()
@@ -105,6 +106,11 @@ def interact(engine=None, background=False):
         if text == "/quit":
             break
         if not text:
+            continue
+        if text in ("/clear", "/new"):
+            if conversation:
+                conversation.clear()
+            print("Conversation cleared.")
             continue
         if text.split(maxsplit=1)[0].casefold() == "/memory":
             result = nvd_memory.memory(text)
@@ -115,13 +121,16 @@ def interact(engine=None, background=False):
         elif engine is None or text.startswith("/"):
             result = command(text)
         else:
-            result = answer(engine, text, background)
+            try:
+                result = answer(engine, text, background, conversation)
+            except ValueError:
+                result = "Invalid input. Check length or settings."
         print(safe_display(result), flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Start private local Jarvis. Each prompt is independent."
+        description="Start private local Jarvis. Use /clear to reset chat."
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--local", action="store_true", help="Commands only. No model.")
@@ -130,6 +139,10 @@ def main():
         action="store_true",
         help="Use 9B with thinking and no tools instead of 4B chat.",
     )
+    parser.add_argument(
+        "--recall", action="store_true", help="Opt in to 4B saved context"
+    )
+    parser.add_argument("--history", type=int, choices=range(9), default=3)
     args = parser.parse_args()
     previous = {
         sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)
@@ -144,7 +157,11 @@ def main():
             flush=True,
         )
         with session(args.background) as engine:
-            interact(engine, args.background)
+            interact(
+                engine,
+                args.background,
+                None if args.background else Conversation(args.history, args.recall),
+            )
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, ValueError) as exc:

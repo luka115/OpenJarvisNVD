@@ -25,7 +25,8 @@ def test_lifecycle(fake):
     assert request("forget 1") == "Forgot memory 1."
     assert request("list") == "2  Fake item"
     assert request("forget 1") == "Memory not found."
-    assert request("save Fake item") == "Saved memory 3."
+    assert "Duplicate" in request("save Fake item")
+    assert request("save Third item") == "Saved memory 3."
     assert request("search Straße") == "No matching memories."
     assert (fake / "memory").stat().st_mode & 0o777 == 0o700
     assert (fake / "memory/explicit.sqlite3").stat().st_mode & 0o777 == 0o600

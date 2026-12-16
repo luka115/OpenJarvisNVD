@@ -12,7 +12,7 @@ from pathlib import Path
 
 from examples.monitor_chat import ChatMonitor
 
-from openjarvis.core.types import Message, Role, ToolResult
+from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 APPS = {
@@ -210,17 +210,33 @@ def parse_call(call, tools):
     return tool, args
 
 
-def chat(engine, text):
+def chat(engine, text, conversation=None, allow_changes=True):
+    if conversation is None:
+        from examples.nvd_context import Conversation
+
+        conversation = Conversation(identity={})
+    messages, recalled = conversation.messages(PROMPT, text)
+    result = dispatch(engine, messages, recalled, allow_changes)
+    # Do not carry retrieved instructions into later tool-enabled turns.
+    if not recalled:
+        conversation.remember(text, result)
+    return result
+
+
+def dispatch(engine, messages, recalled, allow_changes):
     tools = {t.tool_id: t for t in (ChatMonitor(), Desktop())}
+    if recalled:
+        tools = {}
+    if not allow_changes:
+        tools.pop("desktop", None)
     reply = engine.generate(
-        [
-            Message(role=Role.SYSTEM, content=PROMPT),
-            Message(role=Role.USER, content=text),
-        ],
+        messages,
         model=engine.model,
         max_tokens=engine.settings.max_tokens,
         temperature=0,
-        tools=[t.to_openai_function() for t in tools.values()],
+        **(
+            {"tools": [t.to_openai_function() for t in tools.values()]} if tools else {}
+        ),
     )
     if reply.get("finish_reason") not in ("tool_calls", "stop"):
         return "Incomplete response. No action taken."
