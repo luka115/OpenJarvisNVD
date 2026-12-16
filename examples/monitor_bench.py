@@ -20,7 +20,7 @@ def rate(trace, key):
     return sum(t.get(key + "_count") or 0 for t in trace) * 1e9 / ns if ns else None
 
 
-def run(session, case):
+def run(session, case, *, monitor=True):
     group, actions, labels, prompt = case
     session.reset()
     row = dict(
@@ -42,7 +42,7 @@ def run(session, case):
     start = time.monotonic()
     try:
         row["cold"] = not session.loaded()
-        r = ask(session, prompt, session.model, session.settings)
+        r = ask(session, prompt, session.model, session.settings, monitor=monitor)
         row.update(
             raw=r.metadata["raw"],
             final=display(r),
