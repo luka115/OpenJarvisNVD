@@ -155,11 +155,16 @@ def main():
         action="store_true",
         help="Use 9B with thinking and no tools instead of 4B chat.",
     )
+    modes.add_argument("--desktop", action="store_true", help="Optional Qt window")
     parser.add_argument(
         "--recall", action="store_true", help="Opt in to 4B saved context"
     )
     parser.add_argument("--history", type=int, choices=range(9), default=3)
     args = parser.parse_args()
+    if args.desktop:
+        from examples.nvd_desktop import main as desktop
+
+        return desktop()
     previous = {
         sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)
     }

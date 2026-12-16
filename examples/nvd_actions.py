@@ -56,13 +56,13 @@ def valid_text(value):
     )
 
 
-def create(name, body):
+def create(name, body, approve=None):
     # Only a single basename can be resolved relative to this pinned directory.
     if not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9 _-]{0,79}\.(?:txt|md)", name
     ) or not valid_text(body):
         raise ValueError("Use a simple .txt or .md name and nonempty plain text.")
-    if not confirm(f"Create ~/JarvisWorkspace/{name} with text: {body}"):
+    if not (approve or confirm)(f"Create ~/JarvisWorkspace/{name} with text: {body}"):
         return "Cancelled."
     root = Path.home() / "JarvisWorkspace"
     root.mkdir(mode=0o700, exist_ok=True)
@@ -216,14 +216,15 @@ def chat(engine, text, conversation=None, allow_changes=True):
 
         conversation = Conversation(identity={})
     messages, recalled = conversation.messages(PROMPT, text)
-    result = dispatch(engine, messages, recalled, allow_changes)
+    conversation.verified = False
+    result = dispatch(engine, messages, recalled, allow_changes, conversation)
     # Do not carry retrieved instructions into later tool-enabled turns.
     if not recalled:
         conversation.remember(text, result)
     return result
 
 
-def dispatch(engine, messages, recalled, allow_changes):
+def dispatch(engine, messages, recalled, allow_changes, conversation):
     tools = {t.tool_id: t for t in (ChatMonitor(), Desktop())}
     if recalled:
         tools = {}
@@ -262,4 +263,5 @@ def dispatch(engine, messages, recalled, allow_changes):
         if not result.success:
             return "No verified readings."
         rows.extend(json.loads(result.content))
+    conversation.verified = True
     return "\n".join(dict.fromkeys(rows))

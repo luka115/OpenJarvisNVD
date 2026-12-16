@@ -260,7 +260,7 @@ class Queue:
                     self.event(job)
         return job.status()
 
-    def approve(self, job):
+    def approve(self, job, approve=None):
         with self.lock:
             if job.state != "review" or job.kind != "health":
                 return "No pending approval."
@@ -268,6 +268,14 @@ class Queue:
             self.event(job)
             if time.monotonic() >= job.review_until:
                 return "Approval expired."
+            if approve:
+                from examples.nvd_actions import create
+
+                status = create("Health-" + job.id + ".md", job.result, approve)
+                if status.startswith("Created"):
+                    job.state = "saved"
+                self.event(job)
+                return status
             result = Desktop().execute(
                 action="note", name="Health-" + job.id, text=job.result
             )

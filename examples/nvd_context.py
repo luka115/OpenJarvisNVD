@@ -44,6 +44,7 @@ def profile():
 
 class Conversation:
     def __init__(self, limit=3, recall=False, identity=None):
+        self.verified = False
         if not 0 <= limit <= 8:
             raise ValueError("History must be 0 to 8 turns")
         self.history = deque(maxlen=limit)
@@ -51,6 +52,7 @@ class Conversation:
         self.identity = validate(identity) if identity is not None else profile()
 
     def clear(self):
+        self.verified = False
         self.history.clear()
 
     def messages(self, prompt, text):
