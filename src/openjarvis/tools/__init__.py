@@ -25,6 +25,7 @@ _BUILTIN_TOOL_MODULES = (
     "code_interpreter_docker",
     "repl",
     "storage_tools",
+    "system_monitor",
     "mcp_adapter",
     "channel_tools",
     "http_request",
